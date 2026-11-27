@@ -1,0 +1,966 @@
+--[[
+    Demon Hub  |  Steal an Egg
+    Single-file build. Interface: dark + crimson, marca "S", arrastável, minimizar, fechar.
+    Estrutura espelha o Chilli Hub: Window/Tab/Section/Toggle/Dropdown/Slider/Notify.
+    Abas: Farm · Event · Admin Abuse · Player · Predictor · Server · Misc · Auto Hop · Discord.
+    Pontos marcados /* DERIVE */ precisam de dado vivo do jogo (require de módulo em runtime).
+]]
+
+local Demon = {}
+Demon.version = "1.0.0"
+Demon.game    = "Steal an Egg"
+
+-- ============================================================
+-- 1. SERVIÇOS
+-- ============================================================
+local Players      = game:GetService("Players")
+local UIS          = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local RunService   = game:GetService("RunService")
+local HttpService  = game:GetService("HttpService")
+local CoreGui      = game:GetService("CoreGui")
+local RS           = game:GetService("ReplicatedStorage")
+local player       = Players.LocalPlayer
+
+local genv = getgenv and getgenv() or _G
+
+-- ============================================================
+-- 2. UI LIBRARY
+-- ============================================================
+local THEME = {
+    bg      = Color3.fromRGB(16, 17, 21),
+    panel   = Color3.fromRGB(22, 23, 29),
+    panel2  = Color3.fromRGB(28, 29, 36),
+    accent  = Color3.fromRGB(170, 30, 45),
+    accent2 = Color3.fromRGB(220, 60, 70),
+    text    = Color3.fromRGB(232, 233, 238),
+    dim     = Color3.fromRGB(140, 142, 152),
+    line    = Color3.fromRGB(38, 40, 48),
+    green   = Color3.fromRGB(90, 200, 120),
+    red     = Color3.fromRGB(220, 70, 80),
+}
+
+local function new(class, props, parent)
+    local inst = Instance.new(class)
+    for k, v in next, props do if k ~= "Parent" then inst[k] = v end end
+    if parent then inst.Parent = parent end
+    return inst
+end
+
+local function corner(parent, r)
+    return new("UICorner", { CornerRadius = UDim.new(0, r or 8) }, parent)
+end
+local function stroke(parent, c, t)
+    return new("UIStroke", { Color = c or THEME.line, Thickness = t or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, parent)
+end
+local function pad(parent, p)
+    return new("UIPadding", {
+        PaddingTop = UDim.new(0, p), PaddingBottom = UDim.new(0, p),
+        PaddingLeft = UDim.new(0, p), PaddingRight = UDim.new(0, p),
+    }, parent)
+end
+
+local UI = {}
+
+-- Notify -----------------------------------------------------
+local notifyGui = new("ScreenGui", { Name = "DemonNotify", ResetOnSpawn = false, IgnoreGuiInset = true })
+pcall(function() notifyGui.Parent = CoreGui end) or (notifyGui.Parent = player:WaitForChild("PlayerGui"))
+local notifyStack = new("Frame", {
+    Size = UDim2.new(0, 280, 1, -40), Position = UDim2.new(1, -300, 0, 20),
+    BackgroundTransparency = 1, AnchorPoint = Vector2.new(0, 0),
+}, notifyGui)
+new("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder, HorizontalAlignment = Enum.HorizontalAlignment.Right }, notifyStack)
+
+function UI.Notify(title, msg)
+    local card = new("Frame", {
+        Size = UDim2.new(1, 0, 0, 54), BackgroundColor3 = THEME.panel,
+        BackgroundTransparency = 0.05, BorderSizePixel = 0,
+    }, notifyStack)
+    corner(card, 8); stroke(card, THEME.accent, 1)
+    new("Frame", { Size = UDim2.new(0, 3, 1, 0), BackgroundColor3 = THEME.accent2, BorderSizePixel = 0 }, card)
+    new("TextLabel", {
+        Size = UDim2.new(1, -18, 0, 20), Position = UDim2.new(0, 14, 0, 6),
+        BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 13,
+        TextColor3 = THEME.text, TextXAlignment = Enum.TextXAlignment.Left, Text = tostring(title),
+    }, card)
+    new("TextLabel", {
+        Size = UDim2.new(1, -18, 0, 24), Position = UDim2.new(0, 14, 0, 24),
+        BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 12,
+        TextColor3 = THEME.dim, TextXAlignment = Enum.TextXAlignment.Left,
+        TextWrapped = true, Text = tostring(msg),
+    }, card)
+    local tw = TweenService:Create(card, TweenInfo.new(0.25), { BackgroundTransparency = 1 })
+    task.delay(4, function()
+        TweenService:Create(card, TweenInfo.new(0.25), { Size = UDim2.new(1, 0, 0, 0) }):Play()
+        task.wait(0.3); card:Destroy()
+    end)
+end
+
+-- s2v: string -> number util (espelha value.s2v do original)
+function UI.s2v(v)
+    if type(v) == "number" then return v end
+    if type(v) ~= "string" then return 0 end
+    local n, suf = v:match("^([%d%.%-]+)%s*([KMBTQaQi]?)$")
+    n = tonumber(n) or 0
+    local mult = { K = 1e3, M = 1e6, B = 1e9, T = 1e12, Qa = 1e15, Qi = 1e18 }
+    return n * (mult[suf] or 1)
+end
+
+-- Window -----------------------------------------------------
+function UI.Window(opts)
+    local win = { open = true, Cur = nil, tabs = {}, flags = {} }
+
+    local gui = new("ScreenGui", { Name = "DemonHub", ResetOnSpawn = false, IgnoreGuiInset = true })
+    pcall(function() gui.Parent = CoreGui end) or (gui.Parent = player:WaitForChild("PlayerGui"))
+
+    local main = new("Frame", {
+        Name = "Main", Size = UDim2.fromOffset(480, 360),
+        Position = UDim2.new(0.5, -240, 0.5, -180),
+        BackgroundColor3 = THEME.bg, BorderSizePixel = 0, Active = true,
+    }, gui)
+    corner(main, 10); stroke(main, THEME.line, 1)
+
+    -- header
+    local header = new("Frame", {
+        Size = UDim2.new(1, 0, 0, 44), BackgroundColor3 = THEME.panel,
+        BorderSizePixel = 0,
+    }, main)
+    corner(header, 10)
+    new("Frame", { Size = UDim2.new(1, 0, 0, 12), Position = UDim2.new(0, 0, 1, -12), BackgroundColor3 = THEME.panel, BorderSizePixel = 0 }, header)
+
+    -- S logo
+    local logo = new("Frame", {
+        Size = UDim2.fromOffset(28, 28), Position = UDim2.new(0, 10, 0.5, -14),
+        BackgroundColor3 = THEME.accent, BorderSizePixel = 0,
+    }, header)
+    corner(logo, 6); stroke(logo, THEME.accent2, 1)
+    new("TextLabel", {
+        Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBlack, TextSize = 18, TextColor3 = THEME.text,
+        Text = "S",
+    }, logo)
+
+    new("TextLabel", {
+        Size = UDim2.new(0, 200, 1, 0), Position = UDim2.new(0, 46, 0, 0),
+        BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 14,
+        TextColor3 = THEME.text, TextXAlignment = Enum.TextXAlignment.Left,
+        Text = "Demon Hub",
+    }, header)
+    new("TextLabel", {
+        Size = UDim2.new(0, 120, 0, 14), Position = UDim2.new(0, 47, 0, 24),
+        BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 10,
+        TextColor3 = THEME.dim, TextXAlignment = Enum.TextXAlignment.Left,
+        Text = "Steal an Egg  ·  v" .. Demon.version,
+    }, header)
+
+    -- minimize
+    local minBtn = new("TextButton", {
+        Size = UDim2.fromOffset(28, 28), Position = UDim2.new(1, -72, 0.5, -14),
+        BackgroundColor3 = THEME.panel2, BorderSizePixel = 0, Text = "",
+        AutoButtonColor = false,
+    }, header)
+    corner(minBtn, 6)
+    new("TextLabel", {
+        Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold, TextSize = 16, TextColor3 = THEME.text, Text = "–",
+    }, minBtn)
+
+    -- close
+    local closeBtn = new("TextButton", {
+        Size = UDim2.fromOffset(28, 28), Position = UDim2.new(1, -38, 0.5, -14),
+        BackgroundColor3 = THEME.panel2, BorderSizePixel = 0, Text = "",
+        AutoButtonColor = false,
+    }, header)
+    corner(closeBtn, 6)
+    new("TextLabel", {
+        Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold, TextSize = 16, TextColor3 = THEME.red, Text = "×",
+    }, closeBtn)
+
+    -- body
+    local body = new("Frame", {
+        Size = UDim2.new(1, 0, 1, -44), Position = UDim2.new(0, 0, 0, 44),
+        BackgroundTransparency = 1,
+    }, main)
+
+    local tabBar = new("Frame", {
+        Size = UDim2.new(0, 132, 1, 0), BackgroundColor3 = THEME.panel, BorderSizePixel = 0,
+    }, body)
+    new("Frame", { Size = UDim2.new(0, 1, 1, -16), Position = UDim2.new(1, -1, 0, 8), BackgroundColor3 = THEME.line, BorderSizePixel = 0 }, tabBar)
+    local tabList = new("ScrollingFrame", {
+        Size = UDim2.new(1, -8, 1, -16), Position = UDim2.new(0, 4, 0, 8),
+        BackgroundTransparency = 1, BorderSizePixel = 0,
+        ScrollBarThickness = 3, ScrollBarImageColor3 = THEME.accent,
+        CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    }, tabBar)
+    new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, tabList)
+
+    local content = new("Frame", {
+        Size = UDim2.new(1, -132, 1, 0), Position = UDim2.new(0, 132, 0, 0),
+        BackgroundTransparency = 1,
+    }, body)
+
+    -- drag
+    local dragging, dragStart, startPos
+    header.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            dragging, dragStart, startPos = true, i.Position, main.Position
+            i.Changed:Connect(function() if i.UserInputState == Enum.UserInputState.End then dragging = false end end)
+        end
+    end)
+    UIS.InputChanged:Connect(function(i)
+        if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            local d = i.Position - dragStart
+            main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+        end
+    end)
+
+    -- minimize
+    local minimized = false
+    local restoreSize = UDim2.fromOffset(480, 360)
+    minBtn.MouseButton1Click:Connect(function()
+        minimized = not minimized
+        if minimized then
+            main.Size = UDim2.fromOffset(480, 44)
+            body.Visible = false
+            main.ClipsDescendants = true
+        else
+            main.Size = restoreSize
+            body.Visible = true
+        end
+    end)
+
+    -- close
+    closeBtn.MouseButton1Click:Connect(function() gui.Enabled = false end)
+
+    -- keybind toggle
+    UIS.InputBegan:Connect(function(i, gpe)
+        if gpe then return end
+        if i.KeyCode == (opts.Key or Enum.KeyCode.LeftControl) then gui.Enabled = not gui.Enabled end
+    end)
+
+    -- Notify passthrough
+    win.Notify = UI.Notify
+
+    -- Tab
+    function win:Tab(name, side)
+        local btn = new("TextButton", {
+            Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = THEME.panel2,
+            BorderSizePixel = 0, Text = "", AutoButtonColor = false,
+        }, tabList)
+        corner(btn, 6)
+        local lbl = new("TextLabel", {
+            Size = UDim2.new(1, -16, 1, 0), Position = UDim2.new(0, 10, 0, 0),
+            BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 12,
+            TextColor3 = THEME.dim, TextXAlignment = Enum.TextXAlignment.Left, Text = name,
+        }, btn)
+
+        local page = new("ScrollingFrame", {
+            Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1,
+            BorderSizePixel = 0, ScrollBarThickness = 4, ScrollBarImageColor3 = THEME.accent,
+            CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y, Visible = false,
+        }, content)
+        pad(page, 10)
+        new("UIListLayout", { Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder }, page)
+
+        local tab = { page = page }
+        win.tabs[name] = tab
+
+        local function select()
+            for _, t in next, win.tabs do t.page.Visible = false end
+            for _, b in ipairs(tabList:GetChildren()) do
+                if b:IsA("TextButton") then b.BackgroundColor3 = THEME.panel2 end
+                if b:IsA("TextButton") then
+                    local l = b:FindFirstChildOfClass("TextLabel")
+                    if l then l.TextColor3 = THEME.dim end
+                end
+            end
+            page.Visible = true
+            btn.BackgroundColor3 = THEME.accent
+            lbl.TextColor3 = THEME.text
+            win.Cur = name
+        end
+        btn.MouseButton1Click:Connect(select)
+
+        function tab:Section(title, open)
+            local frame = new("Frame", {
+                Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = THEME.panel,
+                BorderSizePixel = 0, ClipsDescendants = false,
+            }, page)
+            corner(frame, 8); stroke(frame, THEME.line, 1)
+            new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, frame)
+            pad(frame, 8)
+
+            local head = new("TextButton", {
+                Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1,
+                Text = "", AutoButtonColor = false,
+            }, frame)
+            new("TextLabel", {
+                Size = UDim2.new(1, -20, 1, 0), BackgroundTransparency = 1,
+                Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.text,
+                TextXAlignment = Enum.TextXAlignment.Left, Text = title,
+            }, head)
+            local arrow = new("TextLabel", {
+                Size = UDim2.fromOffset(16, 16), Position = UDim2.new(1, -16, 0.5, -8),
+                BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 12,
+                TextColor3 = THEME.dim, Text = open and "−" or "+",
+            }, head)
+
+            local body = new("Frame", { Size = UDim2.new(1, 0, 0, 0), BackgroundTransparency = 1, Visible = open ~= false }, frame)
+            new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, body)
+            new("AutomaticSize" ... -- handled by UIListLayout + AutomaticSize on frame
+            frame.AutomaticSize = Enum.AutomaticSize.Y
+
+            head.MouseButton1Click:Connect(function()
+                body.Visible = not body.Visible
+                arrow.Text = body.Visible and "−" or "+"
+            end)
+
+            local sec = { body = body }
+
+            function sec:Toggle(label, default, callback, flag)
+                local row = new("Frame", { Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1 }, body)
+                new("TextLabel", {
+                    Size = UDim2.new(1, -44, 1, 0), BackgroundTransparency = 1,
+                    Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = THEME.text,
+                    TextXAlignment = Enum.TextXAlignment.Left, Text = label,
+                }, row)
+                local sw = new("TextButton", {
+                    Size = UDim2.fromOffset(34, 18), Position = UDim2.new(1, -34, 0.5, -9),
+                    BackgroundColor3 = default and THEME.accent or THEME.panel2, Text = "", AutoButtonColor = false,
+                }, row)
+                corner(sw, 9)
+                local knob = new("Frame", {
+                    Size = UDim2.fromOffset(14, 14), Position = default and UDim2.new(1, -16, 0.5, -7) or UDim2.new(0, 2, 0.5, -7),
+                    BackgroundColor3 = THEME.text, BorderSizePixel = 0,
+                }, sw)
+                corner(knob, 7)
+
+                local state = default
+                if flag then win.flags[flag] = state end
+                sw.MouseButton1Click:Connect(function()
+                    state = not state
+                    win.flags[flag] = state
+                    sw.BackgroundColor3 = state and THEME.accent or THEME.panel2
+                    knob.Position = state and UDim2.new(1, -16, 0.5, -7) or UDim2.new(0, 2, 0.5, -7)
+                    if callback then task.spawn(callback, state) end
+                end)
+                return { Set = function(_, v) state = v end }
+            end
+
+            function sec:Dropdown(label, default, options, callback, flag, multi)
+                local row = new("Frame", { Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1 }, body)
+                new("TextLabel", {
+                    Size = UDim2.new(1, -8, 1, 0), BackgroundTransparency = 1,
+                    Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = THEME.text,
+                    TextXAlignment = Enum.TextXAlignment.Left, Text = label .. "  ▾",
+                }, row)
+                local btn = new("TextButton", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "" }, row)
+
+                local popup = new("Frame", {
+                    Size = UDim2.new(1, 0, 0, math.min(#options, 8) * 22 + 8),
+                    Position = UDim2.new(0, 0, 1, 4), BackgroundColor3 = THEME.panel2,
+                    BorderSizePixel = 0, Visible = false, ZIndex = 50,
+                }, row)
+                corner(popup, 6); stroke(popup, THEME.accent, 1)
+                local list = new("ScrollingFrame", {
+                    Size = UDim2.new(1, -8, 1, -8), Position = UDim2.new(0, 4, 0, 4),
+                    BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3,
+                    CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+                }, popup)
+                new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, list)
+
+                local current = default
+                if flag then win.flags[flag] = current end
+
+                for i, opt in ipairs(options) do
+                    local o = new("TextButton", {
+                        Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1,
+                        Text = "", AutoButtonColor = false, LayoutOrder = i,
+                    }, list)
+                    new("TextLabel", {
+                        Size = UDim2.new(1, -8, 1, 0), Position = UDim2.new(0, 6, 0, 0),
+                        BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 11,
+                        TextColor3 = THEME.text, TextXAlignment = Enum.TextXAlignment.Left, Text = opt,
+                    }, o)
+                    o.MouseButton1Click:Connect(function()
+                        current = opt
+                        if flag then win.flags[flag] = current end
+                        if callback then task.spawn(callback, current) end
+                        popup.Visible = false
+                    end)
+                end
+                btn.MouseButton1Click:Connect(function() popup.Visible = not popup.Visible end)
+                return { Set = function(_, v) current = v end }
+            end
+
+            function sec:Slider(label, default, min, max, callback, flag, suffix)
+                local row = new("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1 }, body)
+                new("TextLabel", {
+                    Size = UDim2.new(1, -8, 0, 18), BackgroundTransparency = 1,
+                    Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = THEME.text,
+                    TextXAlignment = Enum.TextXAlignment.Left,
+                    Text = label .. "  [" .. tostring(default) .. (suffix or "") .. "]",
+                }, row)
+                local track = new("Frame", {
+                    Size = UDim2.new(1, 0, 0, 6), Position = UDim2.new(0, 0, 0, 24),
+                    BackgroundColor3 = THEME.panel2, BorderSizePixel = 0,
+                }, row)
+                corner(track, 3)
+                local fill = new("Frame", {
+                    Size = UDim2.new((default - min) / (max - min), 0, 1, 0),
+                    BackgroundColor3 = THEME.accent, BorderSizePixel = 0,
+                }, track)
+                corner(fill, 3)
+                local dragging2 = false
+                track.InputBegan:Connect(function(i)
+                    if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+                        dragging2 = true
+                    end
+                end)
+                UIS.InputEnded:Connect(function(i)
+                    if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+                        dragging2 = false
+                    end
+                end)
+                UIS.InputChanged:Connect(function(i)
+                    if not dragging2 then return end
+                    if i.UserInputType ~= Enum.UserInputType.MouseMovement and i.UserInputType ~= Enum.UserInputType.Touch then return end
+                    local rel = math.clamp((i.Position.X - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
+                    local v = math.floor((min + (max - min) * rel) * 100) / 100
+                    fill.Size = UDim2.new(rel, 0, 1, 0)
+                    if flag then win.flags[flag] = v end
+                    if callback then task.spawn(callback, v) end
+                end)
+                return { Set = function(_, v) end }
+            end
+
+            function sec:Button(label, callback)
+                local b = new("TextButton", {
+                    Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = THEME.panel2,
+                    BorderSizePixel = 0, Text = "", AutoButtonColor = false,
+                }, body)
+                corner(b, 6)
+                new("TextLabel", {
+                    Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+                    Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.text, Text = label,
+                }, b)
+                b.MouseButton1Click:Connect(function() if callback then task.spawn(callback) end end)
+            end
+
+            function sec:Label(text)
+                new("TextLabel", {
+                    Size = UDim2.new(1, 0, 0, 18), BackgroundTransparency = 1,
+                    Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = THEME.dim,
+                    TextXAlignment = Enum.TextXAlignment.Left, Text = text,
+                }, body)
+            end
+
+            return sec
+        end
+
+        return tab
+    end
+
+    function win:Destroy()
+        gui:Destroy()
+    end
+
+    return win
+end
+
+-- ============================================================
+-- 3. NETWORKING (mirror do original)
+-- ============================================================
+local Networking = RS:WaitForChild("Packages"):WaitForChild("Networking")
+
+local net = {}
+
+function net.fire(name, ...)
+    local r = Networking:FindFirstChild(name)
+    if r then pcall(r.FireServer, r, ...) end
+end
+
+function net.invoke(name, ...)
+    local r = Networking:FindFirstChild(name)
+    if not r then return false end
+    local ok, a, b = pcall(r.InvokeServer, r, ...)
+    if ok then return a, b end
+    return false
+end
+
+function net.server_time()
+    return workspace:GetServerTimeNow()
+end
+
+function net.ping()
+    local ok, p = pcall(player.GetNetworkPing, player)
+    return math.clamp(ok and (tonumber(p) or 0.2) or 0.2, 0, 1)
+end
+
+-- ============================================================
+-- 4. MODULE RESOLVER (labelMap do original)
+-- ============================================================
+local labelMap = {
+    Egg    = "Client.EggState",
+    Assets = "Data.Assets",
+    Mut    = "Shared.Modules.Mutations",
+    Save   = "Shared.Save",
+    Cycle  = "Shared.Util.AreaEggCycle",
+    Wall   = "Client.AreaEggResetWall",
+    Plot   = "Client.PlotState",
+    Rec    = "Shared.Util.EggRecords",
+    Fuse   = "Shared.Util.FuseKernel",
+    Bases  = "Data.Bases",
+    Tread  = "Data.Treadmills",
+    Trails = "Data.Trails",
+    Gears  = "Data.Gears",
+    Areas  = "Data.Areas",
+    Wisp   = "Data.WispQuests",
+    Cat    = "Shared.Modules.ButterflyCatalog",
+    Fmt    = "Packages.FormatNumber.Simple",
+}
+
+local M = setmetatable({}, {
+    __index = function(self, key)
+        local path = labelMap[key]
+        if not path then return nil end
+        local node = RS
+        for seg in path:gmatch("[^.]+") do
+            node = node and node:FindFirstChild(seg)
+        end
+        if not node then return nil end
+        local ok, mod = pcall(require, node)
+        if ok and mod then rawset(self, key, mod); return mod end
+        return nil
+    end,
+})
+
+-- ============================================================
+-- 5. UTIL
+-- ============================================================
+local Util = {}
+
+function Util.hum()
+    local c = player.Character
+    return c and c:FindFirstChildOfClass("Humanoid") or nil
+end
+function Util.root()
+    local c = player.Character
+    return c and c:FindFirstChild("HumanoidRootPart") or nil
+end
+function Util.alive()
+    local h = Util.hum()
+    return h and h.Health > 0 and Util.root() ~= nil
+end
+function Util.walk_to(pos, predicate, speed)
+    local spd = speed or (Util.hum() and math.max(Util.hum().WalkSpeed, 16) or 16)
+    while predicate() do
+        local root = Util.root()
+        if not root then return false end
+        local d = pos - root.Position
+        if d.Magnitude < 3 then
+            root.AssemblyLinearVelocity = Vector3.zero
+            return true
+        end
+        root.AssemblyLinearVelocity = d.Unit * math.min(spd, d.Magnitude * 20)
+        RunService.Heartbeat:Wait()
+    end
+    return false
+end
+function Util.teleport(pos)
+    local root = Util.root()
+    if root then
+        pcall(function()
+            root.CFrame = CFrame.new(pos)
+            root.AssemblyLinearVelocity = Vector3.zero
+            root.AssemblyAngularVelocity = Vector3.zero
+        end)
+    end
+end
+function Util.walk_speed(v)
+    local h = Util.hum(); if h then h.WalkSpeed = v end
+end
+function Util.jump_power(v)
+    local h = Util.hum(); if h then h.UseJumpPower = true; h.JumpPower = v end
+end
+function Util.esp_part(part, color, name)
+    if not part or part:FindFirstChild("DemonESP") then return end
+    local hl = new("Highlight", {
+        Name = "DemonESP", FillColor = color, FillTransparency = 0.6,
+        OutlineColor = color, OutlineTransparency = 0, DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+    }, part)
+    local bb = new("BillboardGui", {
+        Name = "DemonESP", Size = UDim2.fromOffset(120, 18), StudsOffset = Vector3.new(0, 2, 0),
+        AlwaysOnTop = true, Adornee = part,
+    }, part)
+    new("TextLabel", {
+        Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = color, Text = name or "",
+    }, bb)
+end
+function Util.clear_esp()
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if d.Name == "DemonESP" then d:Destroy() end
+    end
+end
+function Util.discord(webhook, content)
+    if not webhook or webhook == "" then return end
+    pcall(function()
+        HttpService:PostAsync(webhook, HttpService:JSONEncode({ content = content }),
+            Enum.HttpContentType.ApplicationJson)
+    end)
+end
+
+-- ============================================================
+-- 6. STATE
+-- ============================================================
+local S = {
+    running = true,
+    flags   = {},
+    conns   = {},
+    webhook = "",
+}
+
+local function track(conn)
+    S.conns[#S.conns + 1] = conn
+    return conn
+end
+
+-- ============================================================
+-- 7. WINDOW + ABAS (espelho do original)
+-- ============================================================
+local lib = { Window = UI.Window, Notify = UI.Notify, s2v = UI.s2v }
+local mainWindow = lib.Window({ Title = "Demon Hub", Game = game.PlaceId, Key = Enum.KeyCode.LeftControl })
+
+local tabs = {}
+local sections = {}
+
+local layout = {
+    { "Farm", nil, { "Auto Steal", "Auto Progression", "Auto Mutation", "Auto Place Egg", "Auto Treadmill", "Auto Hatch & Equip", "Keep Eggs", "Auto Sell", "Auto Fuse Machine", "Auto Favorite", "Priority" } },
+    { "Event", nil, { "UFO Sightings", "Shooting Star", "Butterfly Bloom", "The Hollow" } },
+    { "Admin Abuse", "Right", { "Capture The Egg", "Admin Treadmill", "Instant Steal V3", "Minigame Eggs", "Cursed Island Wars" } },
+    { "Player", nil, { "ESP", "+Movement", "+Character", "+Combat" } },
+    { "Predictor", nil, { "Discord Webhook", "+Egg Predictor", "Fuse Predictor" } },
+    { "Server", nil, { "+Server" } },
+    { "Misc", nil, { "+Performance", "+Utility" } },
+    { "Auto Hop", nil, { "+Egg Finder" } },
+    { "Discord", "Right", { "+Community" } },
+}
+
+for _, entry in ipairs(layout) do
+    local tab = mainWindow:Tab(entry[1], entry[2])
+    tabs[entry[1]] = tab
+    for _, secName in ipairs(entry[3]) do
+        local open = secName:sub(1, 1) ~= "+"
+        local clean = open and secName or secName:sub(2)
+        sections[clean] = tab:Section(clean, open)
+    end
+end
+
+-- ============================================================
+-- 8. FARM
+-- ============================================================
+local Farm = sections["Auto Steal"]
+
+Farm:Toggle("Auto Steal", false, function(on)
+    S.flags.autoSteal = on
+end, "autoSteal")
+
+Farm:Toggle("Auto Progression", false, function(on)
+    S.flags.autoProgress = on
+end, "autoProgress")
+
+Farm:Toggle("Auto Mutation", false, function(on)
+    S.flags.autoMut = on
+end, "autoMut")
+
+Farm:Toggle("Auto Place Egg", false, function(on)
+    S.flags.autoPlace = on
+end, "autoPlace")
+
+Farm:Toggle("Auto Treadmill", false, function(on)
+    S.flags.autoTread = on
+end, "autoTread")
+
+Farm:Toggle("Auto Hatch & Equip", false, function(on)
+    S.flags.autoHatch = on
+end, "autoHatch")
+
+Farm:Toggle("Keep Eggs", false, function(on)
+    S.flags.keepEggs = on
+end, "keepEggs")
+
+Farm:Toggle("Auto Sell", false, function(on)
+    S.flags.autoSell = on
+end, "autoSell")
+
+Farm:Toggle("Auto Fuse Machine", false, function(on)
+    S.flags.autoFuse = on
+end, "autoFuse")
+
+Farm:Toggle("Auto Favorite", false, function(on)
+    S.flags.autoFav = on
+end, "autoFav")
+
+Farm:Dropdown("Priority", "None", { "None", "Scrambled", "Golden", "Rainbow", "Silver", "Bloom", "Spirit Bloom", "Fractured", "Enchanted", "Parasite", "Nitro", "Spectral", "Abducted", "Musical" }, function(v)
+    S.flags.priority = v
+end, "priority")
+
+-- ============================================================
+-- 9. EVENT
+-- ============================================================
+local Event = sections["UFO Sightings"]
+Event:Toggle("UFO Sightings", false, function(on) S.flags.ufo = on end, "ufo")
+
+local SS = sections["Shooting Star"]
+SS:Toggle("Shooting Star", false, function(on) S.flags.star = on end, "star")
+
+local BB = sections["Butterfly Bloom"]
+BB:Toggle("Butterfly Bloom", false, function(on) S.flags.bloom = on end, "bloom")
+
+local TH = sections["The Hollow"]
+TH:Toggle("The Hollow", false, function(on) S.flags.hollow = on end, "hollow")
+
+-- ============================================================
+-- 10. ADMIN ABUSE
+-- ============================================================
+local CTE = sections["Capture The Egg"]
+CTE:Toggle("Capture The Egg", false, function(on) S.flags.cte = on end, "cte")
+
+local AT = sections["Admin Treadmill"]
+AT:Toggle("Admin Treadmill", false, function(on) S.flags.adminTread = on end, "adminTread")
+
+local IS3 = sections["Instant Steal V3"]
+IS3:Toggle("Instant Steal V3", false, function(on) S.flags.is3 = on end, "is3")
+
+local ME = sections["Minigame Eggs"]
+ME:Toggle("Minigame Eggs", false, function(on) S.flags.minigame = on end, "minigame")
+
+local CIW = sections["Cursed Island Wars"]
+CIW:Toggle("Cursed Island Wars", false, function(on) S.flags.ciw = on end, "ciw")
+
+-- ============================================================
+-- 11. PLAYER
+-- ============================================================
+local ESP = sections["ESP"]
+ESP:Toggle("Player ESP", false, function(on)
+    S.flags.playerEsp = on
+    if not on then Util.clear_esp() end
+end, "playerEsp")
+ESP:Toggle("Egg ESP", false, function(on) S.flags.eggEsp = on; if not on then Util.clear_esp() end end, "eggEsp")
+ESP:Toggle("Guard ESP", false, function(on) S.flags.guardEsp = on; if not on then Util.clear_esp() end end, "guardEsp")
+ESP:Toggle("Rift ESP", false, function(on) S.flags.riftEsp = on; if not on then Util.clear_esp() end end, "riftEsp")
+
+local MV = sections["Movement"]
+MV:Slider("WalkSpeed", 16, 16, 200, function(v) S.flags.walkspeed = v; Util.walk_speed(v) end, "walkspeed", "")
+MV:Slider("JumpPower", 50, 50, 300, function(v) S.flags.jump = v; Util.jump_power(v) end, "jump", "")
+MV:Toggle("Fly", false, function(on) S.flags.fly = on end, "fly")
+MV:Toggle("Infinite Jump", false, function(on) S.flags.infJump = on end, "infJump")
+
+local CH = sections["Character"]
+CH:Toggle("Anti Ragdoll", false, function(on) S.flags.antiRag = on end, "antiRag")
+CH:Toggle("Anti Trap", false, function(on) S.flags.antiTrap = on end, "antiTrap")
+CH:Toggle("Invisibility", false, function(on) S.flags.invis = on end, "invis")
+
+local CB = sections["Combat"]
+CB:Toggle("Auto Mech Boss", false, function(on) S.flags.autoMech = on end, "autoMech")
+
+-- ============================================================
+-- 12. PREDICTOR
+-- ============================================================
+local DW = sections["Discord Webhook"]
+local whInput = new("TextBox", {
+    Size = UDim2.new(1, 0, 0, 24), BackgroundColor3 = THEME.panel2,
+    BorderSizePixel = 0, Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = THEME.text,
+    PlaceholderText = "https://discord.com/api/webhooks/...", PlaceholderColor3 = THEME.dim,
+}, DW.body)
+corner(whInput, 6); pad(whInput, 6)
+whInput.FocusLost:Connect(function()
+    S.webhook = whInput.Text
+    lib.Notify("Demon Hub", "Webhook set")
+end)
+
+local EP = sections["Egg Predictor"]
+EP:Toggle("Egg Predictor", false, function(on) S.flags.eggPred = on end, "eggPred")
+EP:Toggle("Rift Predictor", false, function(on) S.flags.riftPred = on end, "riftPred")
+
+local FP = sections["Fuse Predictor"]
+FP:Toggle("Fuse Predictor", false, function(on) S.flags.fusePred = on end, "fusePred")
+
+-- ============================================================
+-- 13. SERVER
+-- ============================================================
+local SRV = sections["Server"]
+SRV:Button("Server Hop", function()
+    local ok, code = pcall(function()
+        local TeleportService = game:GetService("TeleportService")
+        local url = "https://games.roblox.com/v1/games/" .. game.PlaceId .. "/servers/Public?limit=100"
+        local res = HttpService:JSONDecode(game:HttpGet(url))
+        for _, srv in ipairs(res.data or {}) do
+            if srv.playing < srv.maxPlayers and srv.id ~= game.JobId then
+                return srv.id
+            end
+        end
+    end)
+    if ok and code then
+        pcall(function() game:GetService("TeleportService"):TeleportToPlaceInstance(game.PlaceId, code, player) end)
+    end
+end)
+SRV:Button("Rejoin", function()
+    pcall(function() game:GetService("TeleportService"):Teleport(game.PlaceId, player) end)
+end)
+
+-- ============================================================
+-- 14. MISC
+-- ============================================================
+local PERF = sections["Performance"]
+PERF:Toggle("FPS Boost", false, function(on)
+    S.flags.fps = on
+    if on then
+        for _, d in ipairs(workspace:GetDescendants()) do
+            if d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Smoke") or d:IsA("Fire") then d.Enabled = false end
+        end
+    end
+end, "fps")
+
+local UT = sections["Utility"]
+UT:Toggle("Anti AFK", false, function(on) S.flags.antiAfk = on end, "antiAfk")
+
+-- ============================================================
+-- 15. AUTO HOP
+-- ============================================================
+local EF = sections["Egg Finder"]
+EF:Toggle("Egg Finder", false, function(on) S.flags.eggFinder = on end, "eggFinder")
+
+-- ============================================================
+-- 16. DISCORD
+-- ============================================================
+local DC = sections["Community"]
+DC:Button("Copy Discord Invite", function()
+    pcall(function() setclipboard("https://discord.gg/demonhub") end)
+    lib.Notify("Demon Hub", "Invite copied")
+end)
+
+-- ============================================================
+-- 17. FEATURE LOOPS
+-- ============================================================
+local function field_eggs()
+    local egg = M.Egg
+    if not egg then return {} end
+    local ok, rec = pcall(function() return egg.ReadFieldEggs() end)
+    return (ok and type(rec) == "table" and rec.Records) or {}
+end
+
+local function nearest_field_egg()
+    local root = Util.root(); if not root then return nil end
+    local best, bestd
+    for uid, e in pairs(field_eggs()) do
+        if type(e) == "table" and typeof(e.BottomCFrame) == "CFrame" then
+            local pos = e.BottomCFrame.Position
+            local d = (pos - root.Position).Magnitude
+            if not bestd or d < bestd then best, bestd = { uid = uid, pos = pos }, d end
+        end
+    end
+    return best
+end
+
+RunService.Heartbeat:Connect(function()
+    if not S.running then return end
+
+    -- Auto Steal
+    if S.flags.autoSteal and Util.alive() then
+        local target = nearest_field_egg()
+        if target then
+            Util.teleport(target.pos + Vector3.new(0, 3, 0))
+            task.wait(0.15)
+            net.invoke("RF/Egg/CarryFieldEgg", target.uid, "Slot_1")
+            task.wait(0.1)
+            net.fire("RF/Egg/DropFieldEgg", "PlayerRequest")
+            if S.webhook ~= "" then
+                Util.discord(S.webhook, "**Demon Hub** · stole egg `" .. target.uid .. "`")
+            end
+        end
+    end
+
+    -- Auto Treadmill
+    if S.flags.autoTread and Util.alive() then
+        net.fire("RF/Treadmill/AskDoff")
+    end
+
+    -- Anti Ragdoll
+    if S.flags.antiRag then
+        local h = Util.hum()
+        if h then
+            local rt = tonumber(player:GetAttribute("RagdollEndTime")) or 0
+            if rt > net.server_time() then
+                pcall(h.ChangeState, h, Enum.HumanoidStateType.GettingUp)
+                if h.PlatformStand then h.PlatformStand = false end
+            end
+        end
+    end
+
+    -- Fly
+    if S.flags.fly and Util.alive() then
+        local root = Util.root()
+        if root then
+            local move = Vector3.zero
+            if UIS:IsKeyDown(Enum.KeyCode.W) then move += workspace.CurrentCamera.CFrame.LookVector end
+            if UIS:IsKeyDown(Enum.KeyCode.S) then move -= workspace.CurrentCamera.CFrame.LookVector end
+            if UIS:IsKeyDown(Enum.KeyCode.A) then move -= workspace.CurrentCamera.CFrame.RightVector end
+            if UIS:IsKeyDown(Enum.KeyCode.D) then move += workspace.CurrentCamera.CFrame.RightVector end
+            if UIS:IsKeyDown(Enum.KeyCode.Space) then move += Vector3.new(0, 1, 0) end
+            if UIS:IsKeyDown(Enum.KeyCode.LeftShift) then move -= Vector3.new(0, 1, 0) end
+            root.AssemblyLinearVelocity = move * 60
+        end
+    end
+
+    -- Anti AFK
+    if S.flags.antiAfk then
+        pcall(function() player.Idled:Connect(function() end) end)
+    end
+
+    -- ESP refresh
+    if S.flags.playerEsp or S.flags.eggEsp or S.flags.guardEsp or S.flags.riftEsp then
+        if tick() % 2 < 0.05 then Util.clear_esp() end
+        if S.flags.playerEsp then
+            for _, p in ipairs(Players:GetPlayers()) do
+                if p ~= player and p.Character then
+                    local hrp = p.Character:FindFirstChild("HumanoidRootPart")
+                    if hrp then Util.esp_part(hrp, THEME.red, p.Name) end
+                end
+            end
+        end
+        if S.flags.eggEsp then
+            for uid, e in pairs(field_eggs()) do
+                if type(e) == "table" and typeof(e.BottomCFrame) == "CFrame" then
+                    local part = new("Part", { Anchored = true, CanCollide = false, Transparency = 1,
+                        Size = Vector3.new(1, 1, 1), CFrame = e.BottomCFrame, Parent = workspace })
+                    Util.esp_part(part, THEME.green, tostring(uid))
+                    task.delay(1.5, function() if part then part:Destroy() end end)
+                end
+            end
+        end
+    end
+end)
+
+-- ============================================================
+-- 18. CLEANUP
+-- ============================================================
+genv.DemonHubCleanup = function()
+    S.running = false
+    for _, c in ipairs(S.conns) do pcall(function() c:Disconnect() end) end
+    Util.clear_esp()
+    pcall(mainWindow.Destroy, mainWindow)
+    genv.DemonHubCleanup = nil
+    genv.DemonHub = nil
+end
+
+genv.DemonHub = {
+    Window = mainWindow,
+    flags  = S.flags,
+    Notify = lib.Notify,
+    Cleanup = genv.DemonHubCleanup,
+}
+
+lib.Notify("Demon Hub", "Loaded · " .. Demon.game .. " · v" .. Demon.version)
